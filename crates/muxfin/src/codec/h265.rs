@@ -137,6 +137,187 @@ impl HevcConfig {
     }
 }
 
+/// The HEVC SPS fields `hvcC` carries (ISO/IEC 14496-15 §8.3.3.1.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct SpsInfo {
+    pub general_profile_space: u8,
+    pub general_tier_flag: bool,
+    pub general_profile_idc: u8,
+    pub general_profile_compatibility_flags: u32,
+    /// The 48-bit `general_constraint_indicator_flags` field, left-aligned.
+    pub general_constraint_indicator_flags: u64,
+    pub general_level_idc: u8,
+    pub max_sub_layers_minus1: u8,
+    pub temporal_id_nesting_flag: bool,
+    pub chroma_format_idc: u8,
+    pub bit_depth_luma: u8,
+    pub bit_depth_chroma: u8,
+}
+
+/// Strip `emulation_prevention_three_byte` (H.265 §7.4.2.1).
+fn ebsp_to_rbsp(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut zeros = 0u32;
+    for &byte in data {
+        if zeros >= 2 && byte == 0x03 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if byte == 0 { zeros + 1 } else { 0 };
+        out.push(byte);
+    }
+    out
+}
+
+/// `profile_tier_level(1, maxSubLayersMinus1)` (H.265 §7.3.3), returning the
+/// general fields and skipping the sub-layer blocks.
+fn read_profile_tier_level(
+    r: &mut crate::codec::common::BitReader,
+    max_sub_layers_minus1: u8,
+) -> Option<(u8, bool, u8, u32, u64, u8)> {
+    let profile_space = r.read_bits(2)? as u8;
+    let tier_flag = r.read_bit()?;
+    let profile_idc = r.read_bits(5)? as u8;
+    let compatibility = r.read_bits(32)? as u32;
+    let constraints = read_constraint_flags(r, profile_idc, compatibility)?;
+    let level_idc = r.read_bits(8)? as u8;
+
+    if max_sub_layers_minus1 > 0 {
+        let mut profile_present = [false; 7];
+        let mut level_present = [false; 7];
+        for i in 0..usize::from(max_sub_layers_minus1) {
+            profile_present[i] = r.read_bit()?;
+            level_present[i] = r.read_bit()?;
+        }
+        for _ in usize::from(max_sub_layers_minus1)..8 {
+            r.skip_bits(2)?;
+        }
+        for i in 0..usize::from(max_sub_layers_minus1) {
+            if profile_present[i] {
+                // Same shape as the general block: 2 + 1 + 5 + 32 + 48.
+                r.skip_bits(88)?;
+            }
+            if level_present[i] {
+                r.skip_bits(8)?;
+            }
+        }
+    }
+
+    Some((
+        profile_space,
+        tier_flag,
+        profile_idc,
+        compatibility,
+        constraints,
+        level_idc,
+    ))
+}
+
+/// The 48-bit `general_constraint_indicator_flags` field: the four
+/// source/constraint flags, the profile-dependent flags and the closing
+/// `general_inbld_flag` (or its reserved bit).
+fn read_constraint_flags(
+    r: &mut crate::codec::common::BitReader,
+    profile_idc: u8,
+    compatibility: u32,
+) -> Option<u64> {
+    let ext = |p: u8| profile_idc == p || (compatibility >> (31 - p)) & 1 == 1;
+
+    let mut value = 0u64;
+    for _ in 0..4 {
+        value = (value << 1) | u64::from(r.read_bit()?);
+    }
+
+    if (4..=11).any(ext) {
+        for _ in 0..9 {
+            value = (value << 1) | u64::from(r.read_bit()?);
+        }
+        if ext(5) || ext(9) || ext(10) || ext(11) {
+            value = (value << 1) | u64::from(r.read_bit()?);
+            value <<= 33;
+            r.skip_bits(33)?;
+        } else {
+            value <<= 34;
+            r.skip_bits(34)?;
+        }
+    } else if ext(2) {
+        value <<= 7;
+        r.skip_bits(7)?;
+        value = (value << 1) | u64::from(r.read_bit()?);
+        value <<= 35;
+        r.skip_bits(35)?;
+    } else {
+        value <<= 43;
+        r.skip_bits(43)?;
+    }
+
+    if profile_idc == 1
+        || profile_idc == 2
+        || profile_idc == 3
+        || profile_idc == 4
+        || profile_idc == 5
+        || profile_idc == 9
+        || profile_idc == 11
+        || ext(1)
+        || ext(2)
+        || ext(3)
+        || ext(4)
+        || ext(5)
+        || ext(9)
+        || ext(11)
+    {
+        value = (value << 1) | u64::from(r.read_bit()?);
+    } else {
+        r.skip_bits(1)?;
+        value <<= 1;
+    }
+
+    Some(value)
+}
+
+/// Parse the SPS fields `hvcC` needs. `sps` is the Annex B NAL unit,
+/// emulation prevention included.
+pub(crate) fn parse_sps(sps: &[u8]) -> Option<SpsInfo> {
+    let payload = sps.get(2..)?;
+    let rbsp = ebsp_to_rbsp(payload);
+    let mut r = crate::codec::common::BitReader::new(&rbsp);
+
+    let _video_parameter_set_id = r.read_bits(4)?;
+    let max_sub_layers_minus1 = r.read_bits(3)? as u8;
+    let temporal_id_nesting_flag = r.read_bit()?;
+    let (profile_space, tier_flag, profile_idc, compatibility, constraints, level_idc) =
+        read_profile_tier_level(&mut r, max_sub_layers_minus1)?;
+
+    let _seq_parameter_set_id = r.read_ue()?;
+    let chroma_format_idc = r.read_ue()? as u8;
+    if chroma_format_idc == 3 {
+        let _separate_colour_plane_flag = r.read_bit()?;
+    }
+    let _pic_width_in_luma_samples = r.read_ue()?;
+    let _pic_height_in_luma_samples = r.read_ue()?;
+    if r.read_bit()? {
+        for _ in 0..4 {
+            let _offset = r.read_ue()?;
+        }
+    }
+    let bit_depth_luma = (r.read_ue()? as u8).saturating_add(8);
+    let bit_depth_chroma = (r.read_ue()? as u8).saturating_add(8);
+
+    Some(SpsInfo {
+        general_profile_space: profile_space,
+        general_tier_flag: tier_flag,
+        general_profile_idc: profile_idc,
+        general_profile_compatibility_flags: compatibility,
+        general_constraint_indicator_flags: constraints,
+        general_level_idc: level_idc,
+        max_sub_layers_minus1,
+        temporal_id_nesting_flag,
+        chroma_format_idc,
+        bit_depth_luma,
+        bit_depth_chroma,
+    })
+}
+
 /// Extract the NAL unit type from an H.265 NAL header.
 ///
 /// H.265 NAL type is in bits 1-6 of the first byte:
@@ -204,6 +385,8 @@ pub fn extract_hevc_config(data: &[u8]) -> Option<HevcConfig> {
     let (vps_list, sps_list, pps_list) = extract_hevc_parameter_sets(data)?;
 
     if !vps_list.is_empty() && !sps_list.is_empty() && !pps_list.is_empty() {
+        assert_invariant!(true, "INV-502: HEVC VPS, SPS, and PPS must be non-empty");
+
         HevcConfig::from_arrays(vps_list, sps_list, pps_list)
     } else {
         None

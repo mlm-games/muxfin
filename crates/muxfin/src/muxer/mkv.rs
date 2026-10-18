@@ -833,6 +833,72 @@ fn base_track(
     }
 }
 
+/// The Matroska `Colour` element for the container-level metadata, if any.
+///
+/// Fields the caller did not set fall back to the "unspecified" codes the
+/// element requires.
+fn mkv_colour(meta: &crate::colour::VideoMetadata) -> Option<Colour> {
+    if meta.is_empty() {
+        return None;
+    }
+
+    let (range, matrix, transfer, primaries) = match meta.colour {
+        Some(c) => (
+            if c.full_range { 2 } else { 1 },
+            u64::from(c.matrix),
+            u64::from(c.transfer),
+            u64::from(c.primaries),
+        ),
+        None => (0, 2, 2, 2),
+    };
+
+    let mastering_metadata = meta.mastering_display.map(|display| {
+        // MKV carries chromaticities as floats in 0..1 and luminance in cd/m².
+        let chroma = |v: u16| f64::from(v) * 0.00002;
+        let nits = |v: u32| f64::from(v) / 10_000.0;
+        MasteringMetadata {
+            primary_r_chromaticity_x: Some(PrimaryRChromaticityX(chroma(display.primaries[2].0))),
+            primary_r_chromaticity_y: Some(PrimaryRChromaticityY(chroma(display.primaries[2].1))),
+            primary_g_chromaticity_x: Some(PrimaryGChromaticityX(chroma(display.primaries[0].0))),
+            primary_g_chromaticity_y: Some(PrimaryGChromaticityY(chroma(display.primaries[0].1))),
+            primary_b_chromaticity_x: Some(PrimaryBChromaticityX(chroma(display.primaries[1].0))),
+            primary_b_chromaticity_y: Some(PrimaryBChromaticityY(chroma(display.primaries[1].1))),
+            white_point_chromaticity_x: Some(WhitePointChromaticityX(chroma(
+                display.white_point.0,
+            ))),
+            white_point_chromaticity_y: Some(WhitePointChromaticityY(chroma(
+                display.white_point.1,
+            ))),
+            luminance_max: Some(LuminanceMax(nits(display.max_luminance))),
+            luminance_min: Some(LuminanceMin(nits(display.min_luminance))),
+            ..Default::default()
+        }
+    });
+
+    Some(Colour {
+        crc32: None,
+        void: None,
+        matrix_coefficients: MatrixCoefficients(matrix),
+        bits_per_channel: BitsPerChannel(0),
+        chroma_subsampling_horz: None,
+        chroma_subsampling_vert: None,
+        cb_subsampling_horz: None,
+        cb_subsampling_vert: None,
+        chroma_siting_horz: ChromaSitingHorz(0),
+        chroma_siting_vert: ChromaSitingVert(0),
+        range: Range(range),
+        transfer_characteristics: TransferCharacteristics(transfer),
+        primaries: Primaries(primaries),
+        max_cll: meta
+            .content_light
+            .map(|(max_cll, _)| MaxCll(u64::from(max_cll))),
+        max_fall: meta
+            .content_light
+            .map(|(_, max_fall)| MaxFall(u64::from(max_fall))),
+        mastering_metadata,
+    })
+}
+
 fn build_video_track(
     dims: &Mp4VideoTrack,
     codec: VideoCodec,
@@ -863,7 +929,7 @@ fn build_video_track(
         display_height: None,
         display_unit: DisplayUnit(0),
         uncompressed_fourcc: None,
-        colour: None,
+        colour: mkv_colour(&dims.meta),
         projection: None,
     });
     Ok(entry)

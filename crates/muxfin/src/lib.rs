@@ -67,6 +67,7 @@ pub mod cmaf;
 
 // Codec configuration extraction (minimal bitstream parsing)
 pub mod codec;
+pub mod colour;
 
 // Container demuxing for remuxing already-encoded audio (Ogg Opus, FLAC)
 pub mod demux;

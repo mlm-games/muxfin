@@ -151,6 +151,7 @@ pub struct AacConfig {
 /// Complete Opus `dOps` configuration (verdict §8).
 /// Re-uses the codec-level struct so CLI/core cannot drift.
 pub use crate::codec::opus::OpusConfig;
+pub use crate::colour::{ColourInfo, MasteringDisplay, VideoMetadata};
 
 /// Segment flush policy for fragmented MP4 (verdict §11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -453,6 +454,8 @@ pub struct MuxerBuilder<Writer> {
     audio_language: Option<LanguageCode>,
     /// Resource limits (verdict §15).
     limits: Limits,
+    /// Container-level video colour and HDR metadata.
+    video_meta: VideoMetadata,
 }
 
 /// Structural validation for a caller-supplied Opus `dOps` config
@@ -495,12 +498,38 @@ impl<Writer> MuxerBuilder<Writer> {
             video_language: None,
             audio_language: None,
             limits: Limits::default(),
+            video_meta: VideoMetadata::default(),
         }
     }
 
     /// Configure the video track.
     pub fn video(mut self, codec: VideoCodec, width: u32, height: u32, framerate: f64) -> Self {
         self.video = Some((codec, width, height, framerate));
+        self
+    }
+
+    /// Colour metadata, written as `colr` in the video sample entry and as
+    /// the Matroska `Colour` element.
+    pub fn video_colour(mut self, colour: ColourInfo) -> Self {
+        self.video_meta.colour = Some(colour);
+        self
+    }
+
+    /// SMPTE ST 2086 mastering display (`mdcv` / Matroska `MasteringMetadata`).
+    pub fn video_mastering_display(mut self, display: MasteringDisplay) -> Self {
+        self.video_meta.mastering_display = Some(display);
+        self
+    }
+
+    /// Content light level in cd/m² (`clli` / Matroska `MaxCLL`, `MaxFALL`).
+    pub fn video_content_light(mut self, max_cll: u16, max_fall: u16) -> Self {
+        self.video_meta.content_light = Some((max_cll, max_fall));
+        self
+    }
+
+    /// Pixel aspect ratio (`pasp`).
+    pub fn video_pixel_aspect_ratio(mut self, h_spacing: u32, v_spacing: u32) -> Self {
+        self.video_meta.pixel_aspect = Some((h_spacing, v_spacing));
         self
     }
 
@@ -732,6 +761,7 @@ impl<Writer> MuxerBuilder<Writer> {
                     framerate,
                     timescale: 90_000,
                     language: LanguageCode::UND,
+                    meta: self.video_meta,
                 });
         if let (Some(t), Some(lang)) = (video_track.as_mut(), self.video_language) {
             t.language = lang;
@@ -886,6 +916,7 @@ impl<Writer> MuxerBuilder<Writer> {
                     framerate,
                     timescale: 90_000,
                     language: LanguageCode::UND,
+                    meta: self.video_meta,
                 });
         if let (Some(t), Some(lang)) = (video_track.as_mut(), self.video_language) {
             t.language = lang;
@@ -993,6 +1024,7 @@ impl<Writer> MuxerBuilder<Writer> {
             width: t.width,
             height: t.height,
             language: Some(String::from_utf8_lossy(&t.language.as_bytes()).into_owned()),
+            meta: t.meta,
         });
         let video_codec = video_track.as_ref().map(|t| t.codec);
         let inner =
@@ -1155,6 +1187,7 @@ impl<Writer> MuxerBuilder<Writer> {
                     framerate,
                     timescale: 90_000,
                     language: LanguageCode::UND,
+                    meta: self.video_meta,
                 });
         if let (Some(t), Some(lang)) = (video_track.as_mut(), self.video_language) {
             t.language = lang;
@@ -1510,6 +1543,8 @@ pub struct VideoTrackConfig {
     pub timescale: u32,
     /// ISO-639-2/T language (default `und`). Per-track (verdict §10).
     pub language: LanguageCode,
+    /// Container-level colour and HDR metadata.
+    pub meta: VideoMetadata,
 }
 
 /// Configuration for an audio track.
@@ -2629,6 +2664,7 @@ impl<Writer: Write> Muxer<Writer> {
             width: t.width,
             height: t.height,
             language: Some(String::from_utf8_lossy(&t.language.as_bytes()).into_owned()),
+            meta: t.meta,
         });
         self.writer.finalize(
             video_params.as_ref(),
@@ -3677,6 +3713,7 @@ impl<Writer: Write> MkvMuxer<Writer> {
             width: t.width,
             height: t.height,
             language: Some(String::from_utf8_lossy(&t.language.as_bytes()).into_owned()),
+            meta: t.meta,
         });
         self.writer
             .finalize(

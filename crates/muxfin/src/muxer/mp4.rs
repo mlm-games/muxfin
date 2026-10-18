@@ -6,8 +6,7 @@ use crate::assert_invariant;
 use crate::codec::av1::{Av1Config, extract_av1_config};
 use crate::codec::flac::{STREAMINFO_LEN, is_valid_flac_frame, parse_streaminfo};
 use crate::codec::h264::{
-    AvcConfig, annexb_to_avcc, default_avc_config, extract_avc_config,
-    extract_avc_parameter_sets,
+    AvcConfig, annexb_to_avcc, default_avc_config, extract_avc_config, extract_avc_parameter_sets,
 };
 use crate::codec::h265::{
     HevcConfig, extract_hevc_config, extract_hevc_parameter_sets, hevc_annexb_to_hvcc,
@@ -61,6 +60,8 @@ pub struct Mp4VideoTrack {
     pub height: u32,
     /// Per-track ISO-639-2/T language (verdict §10); `None` falls back to metadata.
     pub language: Option<String>,
+    /// Colour and HDR metadata boxes for the sample entry.
+    pub meta: crate::colour::VideoMetadata,
 }
 
 pub struct Mp4AudioTrack {
@@ -759,8 +760,8 @@ impl<Writer: Write> Mp4Writer<Writer> {
         // seekable-streaming writer (§5) enforces this identically.
         if is_keyframe && self.video_prev_pts.is_some() {
             let changed = match (video_codec, &self.video_config) {
-                (VideoCodec::H264, Some(VideoConfig::Avc(old))) => {
-                    extract_avc_parameter_sets(data).and_then(|(sps, pps)| {
+                (VideoCodec::H264, Some(VideoConfig::Avc(old))) => extract_avc_parameter_sets(data)
+                    .and_then(|(sps, pps)| {
                         if config_sets_changed(&old.sequence_parameter_sets, &sps) {
                             Some("SPS")
                         } else if config_sets_changed(&old.picture_parameter_sets, &pps) {
@@ -768,8 +769,7 @@ impl<Writer: Write> Mp4Writer<Writer> {
                         } else {
                             None
                         }
-                    })
-                }
+                    }),
                 (VideoCodec::H265, Some(VideoConfig::Hevc(old))) => {
                     extract_hevc_parameter_sets(data).and_then(|(vps, sps, pps)| {
                         if config_sets_changed(&old.video_parameter_sets, &vps) {
@@ -2573,6 +2573,34 @@ fn build_stbl_box(
     build_box(b"stbl", &payload)
 }
 
+/// Colour and HDR metadata boxes every visual sample entry shares.
+fn append_video_metadata_boxes(payload: &mut Vec<u8>, meta: &crate::colour::VideoMetadata) {
+    if let Some(c) = meta.colour {
+        let mut p = Vec::with_capacity(11);
+        p.extend_from_slice(b"nclx");
+        p.extend_from_slice(&c.primaries.to_be_bytes());
+        p.extend_from_slice(&c.transfer.to_be_bytes());
+        p.extend_from_slice(&c.matrix.to_be_bytes());
+        p.push(if c.full_range { 0x80 } else { 0 });
+        payload.extend_from_slice(&build_box(b"colr", &p));
+    }
+    if let Some(display) = meta.mastering_display {
+        payload.extend_from_slice(&build_box(b"mdcv", &display.to_bytes()));
+    }
+    if let Some((max_cll, max_fall)) = meta.content_light {
+        let mut p = Vec::with_capacity(4);
+        p.extend_from_slice(&max_cll.to_be_bytes());
+        p.extend_from_slice(&max_fall.to_be_bytes());
+        payload.extend_from_slice(&build_box(b"clli", &p));
+    }
+    if let Some((h_spacing, v_spacing)) = meta.pixel_aspect {
+        let mut p = Vec::with_capacity(8);
+        p.extend_from_slice(&h_spacing.to_be_bytes());
+        p.extend_from_slice(&v_spacing.to_be_bytes());
+        payload.extend_from_slice(&build_box(b"pasp", &p));
+    }
+}
+
 fn build_stsd_box(video: &Mp4VideoTrack, video_config: &VideoConfig) -> Vec<u8> {
     let sample_entry = match video_config {
         VideoConfig::Avc(avc_config) => build_avc1_box(video, avc_config),
@@ -2747,6 +2775,7 @@ fn build_avc1_box(video: &Mp4VideoTrack, avc_config: &AvcConfig) -> Vec<u8> {
     payload.extend_from_slice(&0xffffu16.to_be_bytes());
     let avc_c_box = build_avcc_box(avc_config);
     payload.extend_from_slice(&avc_c_box);
+    append_video_metadata_boxes(&mut payload, &video.meta);
     build_box(b"avc1", &payload)
 }
 
@@ -2834,6 +2863,7 @@ fn build_hvc1_box(video: &Mp4VideoTrack, hevc_config: &HevcConfig) -> Vec<u8> {
     // hvcC box
     let hvcc_box = build_hvcc_box(hevc_config);
     payload.extend_from_slice(&hvcc_box);
+    append_video_metadata_boxes(&mut payload, &video.meta);
     build_box(b"hvc1", &payload)
 }
 
@@ -2847,32 +2877,44 @@ fn build_hvcc_box(hevc_config: &HevcConfig) -> Vec<u8> {
 /// Shared with the Matroska muxer: `V_MPEGH/ISO/HEVC` stores the same
 /// hvcC bytes as `CodecPrivate`.
 pub(crate) fn hvcc_payload(hevc_config: &HevcConfig) -> Vec<u8> {
-    let mut payload = Vec::new();
+    // hvcC repeats the sequence's profile, tier, level and conformance point,
+    // so they are read out of the SPS; the fallbacks keep the box
+    // well-formed when the SPS cannot be parsed.
+    let info = crate::codec::h265::parse_sps(&hevc_config.sps);
+    let profile_space = info.map_or_else(
+        || hevc_config.general_profile_space(),
+        |i| i.general_profile_space,
+    );
+    let tier_flag = info.map_or_else(|| hevc_config.general_tier_flag(), |i| i.general_tier_flag);
+    let profile_idc = info.map_or_else(
+        || hevc_config.general_profile_idc(),
+        |i| i.general_profile_idc,
+    );
+    let compatibility = info.map_or(0x6000_0000, |i| i.general_profile_compatibility_flags);
+    let constraints = info.map_or(0x9000_0000_0000, |i| i.general_constraint_indicator_flags);
+    let level_idc = info.map_or_else(|| hevc_config.general_level_idc(), |i| i.general_level_idc);
+    let chroma_format_idc = info.map_or(1, |i| i.chroma_format_idc) & 3;
+    let bit_depth_luma = info.map_or(8, |i| i.bit_depth_luma);
+    let bit_depth_chroma = info.map_or(8, |i| i.bit_depth_chroma);
+    let num_temporal_layers = info.map_or(1, |i| i.max_sub_layers_minus1.saturating_add(1)) & 7;
+    let temporal_id_nested = info.is_none_or(|i| i.temporal_id_nesting_flag);
 
-    // Extract profile/tier/level from SPS
-    let general_profile_space = hevc_config.general_profile_space();
-    let general_tier_flag = hevc_config.general_tier_flag();
-    let general_profile_idc = hevc_config.general_profile_idc();
-    let general_level_idc = hevc_config.general_level_idc();
+    let mut payload = Vec::new();
 
     // configurationVersion = 1
     payload.push(1);
 
     // general_profile_space (2) + general_tier_flag (1) + general_profile_idc (5)
-    let byte1 = (general_profile_space << 6)
-        | (if general_tier_flag { 0x20 } else { 0 })
-        | (general_profile_idc & 0x1f);
-    payload.push(byte1);
+    payload.push((profile_space << 6) | (u8::from(tier_flag) << 5) | (profile_idc & 0x1f));
 
     // general_profile_compatibility_flags (4 bytes)
-    // For simplicity, set Main profile compatibility (bit 1)
-    payload.extend_from_slice(&[0x60, 0x00, 0x00, 0x00]);
+    payload.extend_from_slice(&compatibility.to_be_bytes());
 
-    // general_constraint_indicator_flags (6 bytes)
-    payload.extend_from_slice(&[0x90, 0x00, 0x00, 0x00, 0x00, 0x00]);
+    // general_constraint_indicator_flags (the low 48 bits of the 64-bit field)
+    payload.extend_from_slice(&constraints.to_be_bytes()[2..]);
 
     // general_level_idc
-    payload.push(general_level_idc);
+    payload.push(level_idc);
 
     // min_spatial_segmentation_idc (12 bits) with reserved (4 bits)
     payload.extend_from_slice(&[0xf0, 0x00]);
@@ -2880,59 +2922,38 @@ pub(crate) fn hvcc_payload(hevc_config: &HevcConfig) -> Vec<u8> {
     // parallelismType (2 bits) with reserved (6 bits)
     payload.push(0xfc);
 
-    // chromaFormat (2 bits) with reserved (6 bits) - assume 4:2:0
-    payload.push(0xfd);
+    // chromaFormat (2 bits) with reserved (6 bits)
+    payload.push(0xfc | chroma_format_idc);
 
-    // bitDepthLumaMinus8 (3 bits) with reserved (5 bits) - assume 8-bit
-    payload.push(0xf8);
+    // bitDepthLumaMinus8 (3 bits) with reserved (5 bits)
+    payload.push(0xf8 | (bit_depth_luma.saturating_sub(8) & 7));
 
-    // bitDepthChromaMinus8 (3 bits) with reserved (5 bits) - assume 8-bit
-    payload.push(0xf8);
+    // bitDepthChromaMinus8 (3 bits) with reserved (5 bits)
+    payload.push(0xf8 | (bit_depth_chroma.saturating_sub(8) & 7));
 
     // avgFrameRate (16 bits) - 0 = unspecified
     payload.extend_from_slice(&0u16.to_be_bytes());
 
-    // constantFrameRate (2) + numTemporalLayers (3) + temporalIdNested (1) + lengthSizeMinusOne (2)
-    // lengthSizeMinusOne = 3 (4-byte NAL length)
-    payload.push(0x03);
+    // constantFrameRate (2) + numTemporalLayers (3) + temporalIdNested (1) +
+    // lengthSizeMinusOne (2, 4-byte NAL length)
+    payload.push(((num_temporal_layers & 7) << 3) | (u8::from(temporal_id_nested) << 2) | 3);
 
     // numOfArrays = 3 (VPS, SPS, PPS)
     payload.push(3);
 
-    // VPS array
-    // array_completeness is the MSB (bit 7). nal_unit_type occupies bits 0..=5.
-    payload.push(0x80 | 32); // array_completeness=1 + nal_unit_type=32 (VPS)
-    // VPS array (verdict §8: full arrays)
-    // array_completeness is the MSB (bit 7). nal_unit_type occupies bits 0..=5.
-    payload.push(0x80 | 32); // array_completeness=1 + nal_unit_type=32 (VPS)
-    payload.extend_from_slice(
-        &(u16::try_from(hevc_config.video_parameter_sets.len()).unwrap_or(u16::MAX)).to_be_bytes(),
-    );
-    for vps in &hevc_config.video_parameter_sets {
-        payload.extend_from_slice(&(u16::try_from(vps.len()).unwrap_or(u16::MAX)).to_be_bytes());
-        payload.extend_from_slice(vps);
-    }
-
-    // SPS array
-    payload.push(0x80 | 33); // array_completeness=1 + nal_unit_type=33 (SPS)
-    payload.extend_from_slice(
-        &(u16::try_from(hevc_config.sequence_parameter_sets.len()).unwrap_or(u16::MAX))
-            .to_be_bytes(),
-    );
-    for sps in &hevc_config.sequence_parameter_sets {
-        payload.extend_from_slice(&(u16::try_from(sps.len()).unwrap_or(u16::MAX)).to_be_bytes());
-        payload.extend_from_slice(sps);
-    }
-
-    // PPS array
-    payload.push(0x80 | 34); // array_completeness=1 + nal_unit_type=34 (PPS)
-    payload.extend_from_slice(
-        &(u16::try_from(hevc_config.picture_parameter_sets.len()).unwrap_or(u16::MAX))
-            .to_be_bytes(),
-    );
-    for pps in &hevc_config.picture_parameter_sets {
-        payload.extend_from_slice(&(u16::try_from(pps.len()).unwrap_or(u16::MAX)).to_be_bytes());
-        payload.extend_from_slice(pps);
+    for (nal_type, sets) in [
+        (32u8, &hevc_config.video_parameter_sets),
+        (33, &hevc_config.sequence_parameter_sets),
+        (34, &hevc_config.picture_parameter_sets),
+    ] {
+        // array_completeness is the MSB (bit 7); nal_unit_type occupies bits 0..=5.
+        payload.push(0x80 | nal_type);
+        payload.extend_from_slice(&(u16::try_from(sets.len()).unwrap_or(u16::MAX)).to_be_bytes());
+        for nal in sets {
+            payload
+                .extend_from_slice(&(u16::try_from(nal.len()).unwrap_or(u16::MAX)).to_be_bytes());
+            payload.extend_from_slice(nal);
+        }
     }
 
     payload
@@ -2982,6 +3003,7 @@ fn build_av01_box(video: &Mp4VideoTrack, av1_config: &Av1Config) -> Vec<u8> {
     // av1C box
     let av1c_box = build_av1c_box(av1_config);
     payload.extend_from_slice(&av1c_box);
+    append_video_metadata_boxes(&mut payload, &video.meta);
     build_box(b"av01", &payload)
 }
 
@@ -3078,6 +3100,7 @@ fn build_vp09_box(video: &Mp4VideoTrack, vp9_config: &Vp9Config) -> Vec<u8> {
     // vpcC box
     let vpcc_box = build_vpcc_box(vp9_config);
     payload.extend_from_slice(&vpcc_box);
+    append_video_metadata_boxes(&mut payload, &video.meta);
     build_box(b"vp09", &payload)
 }
 
@@ -3663,6 +3686,7 @@ mod tests {
             width: 640,
             height: 480,
             language: None,
+            meta: crate::colour::VideoMetadata::default(),
         };
 
         writer.finalize(Some(&video), None, false).unwrap();
@@ -3679,6 +3703,7 @@ mod tests {
             width: 640,
             height: 480,
             language: None,
+            meta: crate::colour::VideoMetadata::default(),
         };
 
         writer

@@ -25,6 +25,7 @@
 //! - Keyframes are identified by `frame_type == KEY_FRAME` in header
 
 use crate::assert_invariant;
+use crate::codec::common::BitReader;
 
 /// AV1 OBU type constants.
 pub mod obu_type {
@@ -579,53 +580,6 @@ fn skip_uvlc(reader: &mut BitReader) -> Option<()> {
 }
 
 /// Simple bit reader for parsing AV1 bitstream.
-struct BitReader<'a> {
-    data: &'a [u8],
-    byte_pos: usize,
-    bit_pos: usize,
-}
-
-impl<'a> BitReader<'a> {
-    fn new(data: &'a [u8]) -> Self {
-        Self {
-            data,
-            byte_pos: 0,
-            bit_pos: 0,
-        }
-    }
-
-    fn read_bit(&mut self) -> Option<bool> {
-        if self.byte_pos >= self.data.len() {
-            return None;
-        }
-        let bit = (self.data[self.byte_pos] >> (7 - self.bit_pos)) & 1;
-        self.bit_pos += 1;
-        if self.bit_pos == 8 {
-            self.bit_pos = 0;
-            self.byte_pos += 1;
-        }
-        Some(bit != 0)
-    }
-
-    fn read_bits(&mut self, count: usize) -> Option<u64> {
-        if count > 64 {
-            return None;
-        }
-        let mut value = 0u64;
-        for _ in 0..count {
-            value = (value << 1) | (self.read_bit()? as u64);
-        }
-        Some(value)
-    }
-
-    fn skip_bits(&mut self, count: usize) -> Option<()> {
-        for _ in 0..count {
-            self.read_bit()?;
-        }
-        Some(())
-    }
-}
-
 /// Check if the given data contains an AV1 keyframe.
 ///
 /// An AV1 keyframe is identified by a Frame or Frame Header OBU

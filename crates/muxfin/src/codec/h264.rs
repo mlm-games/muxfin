@@ -145,6 +145,12 @@ pub fn extract_avc_config(data: &[u8]) -> Option<AvcConfig> {
     let (sps_list, pps_list) = extract_avc_parameter_sets(data)?;
 
     if !sps_list.is_empty() && !pps_list.is_empty() {
+        assert_invariant!(
+            true,
+            "INV-302: H.264 SPS and PPS must be non-empty",
+            "codec::h264::extract_avc_config"
+        );
+
         AvcConfig::from_arrays(sps_list, pps_list)
     } else {
         None

@@ -169,3 +169,68 @@ mod tests {
         assert_eq!(nals[1], &[0x68, 0xCE]);
     }
 }
+
+/// MSB-first bit reader over a byte slice.
+pub(crate) struct BitReader<'a> {
+    data: &'a [u8],
+    byte_pos: usize,
+    bit_pos: usize,
+}
+
+impl<'a> BitReader<'a> {
+    pub(crate) fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            byte_pos: 0,
+            bit_pos: 0,
+        }
+    }
+
+    pub(crate) fn read_bit(&mut self) -> Option<bool> {
+        if self.byte_pos >= self.data.len() {
+            return None;
+        }
+        let bit = (self.data[self.byte_pos] >> (7 - self.bit_pos)) & 1;
+        self.bit_pos += 1;
+        if self.bit_pos == 8 {
+            self.bit_pos = 0;
+            self.byte_pos += 1;
+        }
+        Some(bit != 0)
+    }
+
+    pub(crate) fn read_bits(&mut self, count: usize) -> Option<u64> {
+        if count > 64 {
+            return None;
+        }
+        let mut value = 0u64;
+        for _ in 0..count {
+            value = (value << 1) | (self.read_bit()? as u64);
+        }
+        Some(value)
+    }
+
+    pub(crate) fn skip_bits(&mut self, count: usize) -> Option<()> {
+        for _ in 0..count {
+            self.read_bit()?;
+        }
+        Some(())
+    }
+
+    /// Exp-Golomb `ue(v)`.
+    pub(crate) fn read_ue(&mut self) -> Option<u32> {
+        let mut zeros = 0u32;
+        while !self.read_bit()? {
+            zeros += 1;
+            if zeros > 31 {
+                return None;
+            }
+        }
+        let rest = if zeros == 0 {
+            0
+        } else {
+            self.read_bits(zeros as usize)? as u32
+        };
+        Some((1u32 << zeros) - 1 + rest)
+    }
+}
