@@ -201,6 +201,24 @@ use crate::assert_invariant;
 /// assert_eq!(config.vps[0] >> 1 & 0x3f, 32);  // VPS NAL type
 /// ```
 pub fn extract_hevc_config(data: &[u8]) -> Option<HevcConfig> {
+    let (vps_list, sps_list, pps_list) = extract_hevc_parameter_sets(data)?;
+
+    if !vps_list.is_empty() && !sps_list.is_empty() && !pps_list.is_empty() {
+        HevcConfig::from_arrays(vps_list, sps_list, pps_list)
+    } else {
+        None
+    }
+}
+
+/// The VPS, SPS and PPS NAL units an Annex B keyframe carries, in order.
+///
+/// Unlike [`extract_hevc_config`] this accepts keyframes that repeat only some
+/// of the sets, so a writer can compare exactly what a keyframe carries
+/// against the track's configuration. `None` when the data is not a valid
+/// Annex B stream at all.
+pub fn extract_hevc_parameter_sets(
+    data: &[u8],
+) -> Option<(Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<Vec<u8>>)> {
     if data.is_empty() {
         return None;
     }
@@ -213,7 +231,6 @@ pub fn extract_hevc_config(data: &[u8]) -> Option<HevcConfig> {
         if nal.is_empty() {
             continue;
         }
-        // forbidden_zero_bit must be 0.
         if nal[0] & 0x80 != 0 {
             return None;
         }
@@ -233,14 +250,7 @@ pub fn extract_hevc_config(data: &[u8]) -> Option<HevcConfig> {
         }
     }
 
-    // Verify we found all required parameter sets
-    if !vps_list.is_empty() && !sps_list.is_empty() && !pps_list.is_empty() {
-        assert_invariant!(true, "INV-502: HEVC VPS, SPS, and PPS must be non-empty");
-
-        HevcConfig::from_arrays(vps_list, sps_list, pps_list)
-    } else {
-        None
-    }
+    Some((vps_list, sps_list, pps_list))
 }
 
 /// Convert Annex B formatted HEVC data to hvcC format (length-prefixed).

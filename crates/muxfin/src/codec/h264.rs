@@ -142,6 +142,22 @@ pub const DEFAULT_PPS: &[u8] = &[0x68, 0xce, 0x38, 0x80];
 /// assert_eq!(config.pps[0] & 0x1f, 8);  // PPS NAL type
 /// ```
 pub fn extract_avc_config(data: &[u8]) -> Option<AvcConfig> {
+    let (sps_list, pps_list) = extract_avc_parameter_sets(data)?;
+
+    if !sps_list.is_empty() && !pps_list.is_empty() {
+        AvcConfig::from_arrays(sps_list, pps_list)
+    } else {
+        None
+    }
+}
+
+/// The SPS and PPS NAL units an Annex B keyframe carries, in order.
+///
+/// Unlike [`extract_avc_config`] this accepts keyframes that repeat only some
+/// of the sets, so a writer can compare exactly what a keyframe carries
+/// against the track's configuration. `None` when the data is not a valid
+/// Annex B stream at all.
+pub fn extract_avc_parameter_sets(data: &[u8]) -> Option<(Vec<Vec<u8>>, Vec<Vec<u8>>)> {
     if data.is_empty() {
         return None;
     }
@@ -150,22 +166,19 @@ pub fn extract_avc_config(data: &[u8]) -> Option<AvcConfig> {
     let mut pps_list: Vec<Vec<u8>> = Vec::new();
 
     for nal in AnnexBNalIter::new(data) {
-        // Empty splits from consecutive start codes carry no NAL; skip.
         if nal.is_empty() {
             continue;
         }
-        // Verdict §8: forbidden_zero_bit must be 0 (top bit of NAL header).
         if nal[0] & 0x80 != 0 {
             return None;
         }
 
         let nal_type = nal[0] & 0x1f;
 
-        // INV-301: NAL type must be valid
         assert_invariant!(
             nal_type <= 31,
             "INV-301: H.264 NAL type must be valid (0-31)",
-            "codec::h264::extract_avc_config"
+            "codec::h264::extract_avc_parameter_sets"
         );
 
         if nal_type == nal_type::SPS {
@@ -175,18 +188,7 @@ pub fn extract_avc_config(data: &[u8]) -> Option<AvcConfig> {
         }
     }
 
-    // INV-302: Both SPS and PPS must be found for valid config
-    if !sps_list.is_empty() && !pps_list.is_empty() {
-        assert_invariant!(
-            true,
-            "INV-302: H.264 SPS and PPS must be non-empty",
-            "codec::h264::extract_avc_config"
-        );
-
-        AvcConfig::from_arrays(sps_list, pps_list)
-    } else {
-        None
-    }
+    Some((sps_list, pps_list))
 }
 
 /// Create a default AVC configuration for testing/fallback.

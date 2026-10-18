@@ -1691,8 +1691,9 @@ pub enum MuxerError {
     FieldTooLarge { field: &'static str, value: u64 },
     /// Container size overflow (64-bit mdat path).
     SizeOverflow,
-    /// Decoder configuration changed after track start (verdict §8).
-    DecoderConfigurationChanged,
+    /// Decoder configuration changed after track start (verdict §8); names
+    /// the parameter set that differs.
+    DecoderConfigurationChanged { parameter_set: &'static str },
     /// Subtitle sample too large (verdict §9).
     SubtitleTooLarge(usize),
     /// Invalid ISO-639 language code (verdict §10).
@@ -1977,8 +1978,11 @@ impl fmt::Display for MuxerError {
                 write!(f, "field {} is too large: {}", field, value)
             }
             MuxerError::SizeOverflow => write!(f, "container size overflow"),
-            MuxerError::DecoderConfigurationChanged => {
-                write!(f, "decoder configuration changed after the track started")
+            MuxerError::DecoderConfigurationChanged { parameter_set } => {
+                write!(
+                    f,
+                    "decoder configuration changed after the track started ({parameter_set})"
+                )
             }
             MuxerError::SubtitleTooLarge(n) => {
                 write!(f, "subtitle sample is too large: {} bytes", n)
@@ -2398,7 +2402,9 @@ impl<Writer: Write> Muxer<Writer> {
                 std::io::ErrorKind::InvalidData,
                 "duration overflow",
             )),
-            Mp4WriterError::DecoderConfigurationChanged => MuxerError::DecoderConfigurationChanged,
+            Mp4WriterError::DecoderConfigurationChanged { parameter_set } => {
+                MuxerError::DecoderConfigurationChanged { parameter_set }
+            }
             Mp4WriterError::AlreadyFinalized => MuxerError::AlreadyFinished,
             Mp4WriterError::Io(err) => MuxerError::Io(err),
         }
@@ -2725,7 +2731,9 @@ impl<Writer: Write + std::io::Seek> StreamingMuxer<Writer> {
                 std::io::ErrorKind::InvalidData,
                 "duration overflow",
             )),
-            Mp4WriterError::DecoderConfigurationChanged => MuxerError::DecoderConfigurationChanged,
+            Mp4WriterError::DecoderConfigurationChanged { parameter_set } => {
+                MuxerError::DecoderConfigurationChanged { parameter_set }
+            }
             Mp4WriterError::AlreadyFinalized => MuxerError::AlreadyFinished,
             Mp4WriterError::Io(err) => MuxerError::Io(err),
         }

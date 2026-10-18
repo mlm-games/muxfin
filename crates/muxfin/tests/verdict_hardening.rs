@@ -186,8 +186,58 @@ fn decoder_config_change_rejected() {
     let err = muxer.write_video(0.066, &other, true).unwrap_err();
     assert!(matches!(
         err,
-        MuxerError::DecoderConfigurationChanged | MuxerError::FirstVideoFrameMissingSpsPps
+        MuxerError::DecoderConfigurationChanged { .. } | MuxerError::FirstVideoFrameMissingSpsPps
     ));
+}
+
+#[test]
+fn parameter_set_subset_repeat_is_not_a_change() {
+    fn keyframe(sps: Option<&[u8]>, pps: Option<&[u8]>) -> Vec<u8> {
+        let mut data = Vec::new();
+        if let Some(sps) = sps {
+            data.extend_from_slice(&[0, 0, 0, 1]);
+            data.push(0x67);
+            data.extend_from_slice(sps);
+        }
+        if let Some(pps) = pps {
+            data.extend_from_slice(&[0, 0, 0, 1]);
+            data.push(0x68);
+            data.extend_from_slice(pps);
+        }
+        data.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84, 0x00, 0x11, 0x22]);
+        data
+    }
+
+    let sps: &[u8] = &[0x42, 0x00, 0x1e, 0xda, 0x02, 0x80, 0x2d, 0x8b, 0x11];
+    let pps: &[u8] = &[0xce, 0x38, 0x80];
+    let (writer, _) = SharedBuffer::new();
+    let mut muxer = MuxerBuilder::new(writer)
+        .video(VideoCodec::H264, 640, 480, 30.0)
+        .build()
+        .unwrap();
+    muxer
+        .write_video(0.0, &keyframe(Some(sps), Some(pps)), true)
+        .unwrap();
+    // A keyframe repeating only one of the sets is not a configuration change.
+    muxer
+        .write_video(0.033, &keyframe(Some(sps), None), true)
+        .unwrap();
+    muxer
+        .write_video(0.066, &keyframe(None, Some(pps)), true)
+        .unwrap();
+
+    // A differing set the keyframe does carry is.
+    let mut other_pps = pps.to_vec();
+    other_pps[0] ^= 0xFF;
+    let err = muxer
+        .write_video(0.099, &keyframe(None, Some(&other_pps)), true)
+        .unwrap_err();
+    match err {
+        MuxerError::DecoderConfigurationChanged { parameter_set } => {
+            assert_eq!(parameter_set, "PPS")
+        }
+        other => panic!("expected a configuration change, got {other:?}"),
+    }
 }
 
 #[test]

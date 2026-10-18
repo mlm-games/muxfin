@@ -5,8 +5,13 @@ use crate::api::{AacProfile, AudioCodec, Metadata, SubtitleCodec, VideoCodec};
 use crate::assert_invariant;
 use crate::codec::av1::{Av1Config, extract_av1_config};
 use crate::codec::flac::{STREAMINFO_LEN, is_valid_flac_frame, parse_streaminfo};
-use crate::codec::h264::{AvcConfig, annexb_to_avcc, default_avc_config, extract_avc_config};
-use crate::codec::h265::{HevcConfig, extract_hevc_config, hevc_annexb_to_hvcc};
+use crate::codec::h264::{
+    AvcConfig, annexb_to_avcc, default_avc_config, extract_avc_config,
+    extract_avc_parameter_sets,
+};
+use crate::codec::h265::{
+    HevcConfig, extract_hevc_config, extract_hevc_parameter_sets, hevc_annexb_to_hvcc,
+};
 use crate::codec::opus::{OPUS_SAMPLE_RATE, OpusConfig, is_valid_opus_packet};
 use crate::codec::vp9::{Vp9Config, extract_vp9_config, vpcc_payload};
 
@@ -501,7 +506,8 @@ pub enum Mp4WriterError {
     /// Computed sample duration overflowed a `u32`.
     DurationOverflow,
     /// Decoder configuration changed after the track started (verdict §8).
-    DecoderConfigurationChanged,
+    /// Names the parameter set that differs from the track's configuration.
+    DecoderConfigurationChanged { parameter_set: &'static str },
     /// The writer has already been finalised.
     AlreadyFinalized,
     /// Low-level IO error.
@@ -534,8 +540,11 @@ impl fmt::Display for Mp4WriterError {
             Mp4WriterError::AudioNotEnabled => write!(f, "audio track not enabled"),
             Mp4WriterError::SubtitleNotEnabled => write!(f, "subtitle track not enabled"),
             Mp4WriterError::DurationOverflow => write!(f, "sample duration overflow"),
-            Mp4WriterError::DecoderConfigurationChanged => {
-                write!(f, "decoder configuration changed after the track started")
+            Mp4WriterError::DecoderConfigurationChanged { parameter_set } => {
+                write!(
+                    f,
+                    "decoder configuration changed after the track started ({parameter_set})"
+                )
             }
             Mp4WriterError::AlreadyFinalized => write!(f, "writer already finalised"),
             Mp4WriterError::Io(err) => write!(f, "IO error: {}", err),
@@ -750,27 +759,38 @@ impl<Writer: Write> Mp4Writer<Writer> {
         // seekable-streaming writer (§5) enforces this identically.
         if is_keyframe && self.video_prev_pts.is_some() {
             let changed = match (video_codec, &self.video_config) {
-                (VideoCodec::H264, Some(VideoConfig::Avc(old))) => extract_avc_config(data)
-                    .is_some_and(|new| {
-                        new.sps != old.sps
-                            || new.pps != old.pps
-                            || new.sequence_parameter_sets != old.sequence_parameter_sets
-                            || new.picture_parameter_sets != old.picture_parameter_sets
-                    }),
-                (VideoCodec::H265, Some(VideoConfig::Hevc(old))) => extract_hevc_config(data)
-                    .is_some_and(|new| {
-                        new.vps != old.vps || new.sps != old.sps || new.pps != old.pps
-                    }),
-                (VideoCodec::Av1, Some(VideoConfig::Av1(old))) => {
-                    extract_av1_config(data).is_some_and(|new| new != *old)
+                (VideoCodec::H264, Some(VideoConfig::Avc(old))) => {
+                    extract_avc_parameter_sets(data).and_then(|(sps, pps)| {
+                        if config_sets_changed(&old.sequence_parameter_sets, &sps) {
+                            Some("SPS")
+                        } else if config_sets_changed(&old.picture_parameter_sets, &pps) {
+                            Some("PPS")
+                        } else {
+                            None
+                        }
+                    })
                 }
-                (VideoCodec::Vp9, Some(VideoConfig::Vp9(old))) => {
-                    extract_vp9_config(data).is_some_and(|new| new != *old)
+                (VideoCodec::H265, Some(VideoConfig::Hevc(old))) => {
+                    extract_hevc_parameter_sets(data).and_then(|(vps, sps, pps)| {
+                        if config_sets_changed(&old.video_parameter_sets, &vps) {
+                            Some("VPS")
+                        } else if config_sets_changed(&old.sequence_parameter_sets, &sps) {
+                            Some("SPS")
+                        } else if config_sets_changed(&old.picture_parameter_sets, &pps) {
+                            Some("PPS")
+                        } else {
+                            None
+                        }
+                    })
                 }
-                _ => false,
+                (VideoCodec::Av1, Some(VideoConfig::Av1(old))) => extract_av1_config(data)
+                    .and_then(|new| (new != *old).then_some("AV1 sequence header")),
+                (VideoCodec::Vp9, Some(VideoConfig::Vp9(old))) => extract_vp9_config(data)
+                    .and_then(|new| (new != *old).then_some("VP9 frame header")),
+                _ => None,
             };
-            if changed {
-                return Err(Mp4WriterError::DecoderConfigurationChanged);
+            if let Some(parameter_set) = changed {
+                return Err(Mp4WriterError::DecoderConfigurationChanged { parameter_set });
             }
         }
 
@@ -3923,4 +3943,19 @@ mod tests {
         assert_eq!(box_data[16..20], [0, 0, 0, 1]); // sample_count = 1
         assert_eq!(box_data[20..24], [0, 0, 0x0b, 0xb8]); // sample_offset = 3000
     }
+}
+
+/// Whether `new` carries a parameter set that contradicts `old`.
+///
+/// A keyframe may repeat only some of the sets the track recorded; the ones it
+/// does not carry are not a change. A set list longer than the stored one, or
+/// an entry that differs, is.
+fn config_sets_changed(old: &[Vec<u8>], new: &[Vec<u8>]) -> bool {
+    if new.is_empty() {
+        return false;
+    }
+    if new.len() > old.len() {
+        return true;
+    }
+    new.iter().zip(old).any(|(a, b)| a != b)
 }
