@@ -153,7 +153,17 @@ impl SampleTables {
                 if idx == samples.len() - 1 {
                     fallback_duration.unwrap_or(1)
                 } else {
-                    1
+                    // Samples arrive in decode order: the next sample's DTS
+                    // delta is this sample's duration. Defaulting to one
+                    // tick made every track's total duration (and mvhd)
+                    // near-zero for float-API writers that never set
+                    // per-sample durations.
+                    let delta = samples[idx + 1].dts.saturating_sub(sample.dts);
+                    if delta > 0 {
+                        u32::try_from(delta).unwrap_or(u32::MAX)
+                    } else {
+                        fallback_duration.unwrap_or(1)
+                    }
                 }
             });
             durations.push(duration);
