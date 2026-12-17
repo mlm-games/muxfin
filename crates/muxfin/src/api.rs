@@ -3471,12 +3471,6 @@ impl<Writer: Write> MkvMuxer<Writer> {
         Ok(())
     }
 
-    /// Write a subtitle sample to the container.
-    ///
-    /// `pts` is the presentation timestamp in seconds and `duration` is the
-    /// sample duration in seconds. `text` is a UTF-8 subtitle payload stored
-    /// as `S_TEXT/UTF8`. (WebM rejects subtitles; use Matroska instead.)
-
     /// Write one ASS/SSA `Dialogue:` event to the container.
     ///
     /// Only valid when the subtitle track was configured with

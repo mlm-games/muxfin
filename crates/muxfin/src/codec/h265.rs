@@ -399,9 +399,9 @@ pub fn extract_hevc_config(data: &[u8]) -> Option<HevcConfig> {
 /// of the sets, so a writer can compare exactly what a keyframe carries
 /// against the track's configuration. `None` when the data is not a valid
 /// Annex B stream at all.
-pub fn extract_hevc_parameter_sets(
-    data: &[u8],
-) -> Option<(Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<Vec<u8>>)> {
+pub type HevcParameterSets = (Vec<Vec<u8>>, Vec<Vec<u8>>, Vec<Vec<u8>>);
+
+pub fn extract_hevc_parameter_sets(data: &[u8]) -> Option<HevcParameterSets> {
     if data.is_empty() {
         return None;
     }

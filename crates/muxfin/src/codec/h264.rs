@@ -163,7 +163,9 @@ pub fn extract_avc_config(data: &[u8]) -> Option<AvcConfig> {
 /// of the sets, so a writer can compare exactly what a keyframe carries
 /// against the track's configuration. `None` when the data is not a valid
 /// Annex B stream at all.
-pub fn extract_avc_parameter_sets(data: &[u8]) -> Option<(Vec<Vec<u8>>, Vec<Vec<u8>>)> {
+pub type AvcParameterSets = (Vec<Vec<u8>>, Vec<Vec<u8>>);
+
+pub fn extract_avc_parameter_sets(data: &[u8]) -> Option<AvcParameterSets> {
     if data.is_empty() {
         return None;
     }

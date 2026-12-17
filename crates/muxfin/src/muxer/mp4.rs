@@ -3526,6 +3526,21 @@ fn is_leap_year(year: u32) -> bool {
     (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
 }
 
+/// Whether `new` carries a parameter set that contradicts `old`.
+///
+/// A keyframe may repeat only some of the sets the track recorded; the ones it
+/// does not carry are not a change. A set list longer than the stored one, or
+/// an entry that differs, is.
+fn config_sets_changed(old: &[Vec<u8>], new: &[Vec<u8>]) -> bool {
+    if new.is_empty() {
+        return false;
+    }
+    if new.len() > old.len() {
+        return true;
+    }
+    new.iter().zip(old).any(|(a, b)| a != b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3978,19 +3993,4 @@ mod tests {
         assert_eq!(box_data[16..20], [0, 0, 0, 1]); // sample_count = 1
         assert_eq!(box_data[20..24], [0, 0, 0x0b, 0xb8]); // sample_offset = 3000
     }
-}
-
-/// Whether `new` carries a parameter set that contradicts `old`.
-///
-/// A keyframe may repeat only some of the sets the track recorded; the ones it
-/// does not carry are not a change. A set list longer than the stored one, or
-/// an entry that differs, is.
-fn config_sets_changed(old: &[Vec<u8>], new: &[Vec<u8>]) -> bool {
-    if new.is_empty() {
-        return false;
-    }
-    if new.len() > old.len() {
-        return true;
-    }
-    new.iter().zip(old).any(|(a, b)| a != b)
 }
