@@ -51,16 +51,22 @@ fn read_and_seek_encoded_frames() {
         // isomp4 demuxer, so seek on a fresh reader as a player would.
         drop(video);
         let mut video = media::open_demuxer(&path).unwrap();
-        video.seek_to_time_us(1_500_000).unwrap();
+        video
+            .seek_to_time_us(1_500_000)
+            .unwrap_or_else(|e| panic!("{ext}: time seek: {e:?}"));
         let landing = video.next_sample().unwrap().unwrap();
         assert!(landing.is_sync);
         assert_eq!(landing.pts_us, frames[10].pts_us);
-        video.seek_to_sample(2).unwrap();
+        video
+            .seek_to_sample(2)
+            .unwrap_or_else(|e| panic!("{ext}: sample seek: {e:?}"));
         assert_eq!(
             video.next_sample().unwrap().unwrap().pts_us,
             frames[1].pts_us
         );
-        video.reset().unwrap();
+        video
+            .reset()
+            .unwrap_or_else(|e| panic!("{ext}: reset: {e:?}"));
         assert_eq!(frames[0].data, video.next_sample().unwrap().unwrap().data);
         if ext == "ivf" {
             continue;
