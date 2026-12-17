@@ -93,6 +93,12 @@ pub fn seek_to_sync_sample(
     codec: VideoCodecKind,
     target: Time,
 ) -> Result<()> {
+    eprintln!(
+        "muxfin seek target={:?} base={:?} ts={:?}",
+        target,
+        base,
+        base.calc_timestamp(target)
+    );
     macro_rules! seek_at {
         ($label:expr, $time:expr, $mode:expr) => {{
             let result = seek(reader, Some(id), $time, $mode);
