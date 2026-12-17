@@ -31,6 +31,12 @@ serde_json.workspace = true
 bytes.workspace = true
 mkv-element.workspace = true
 web-time = "1.1.0"
+rediakit-bitstream = { version = "0.1.1", optional = true }
+symphonia = { version = "0.6.1", default-features = false, features = ["all-formats"], optional = true }
+thiserror = { workspace = true, optional = true }
+
+[features]
+media = ["dep:rediakit-bitstream", "dep:symphonia", "dep:thiserror"]
 
 [dev-dependencies]
 lazy_static.workspace = true

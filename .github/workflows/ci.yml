@@ -20,8 +20,8 @@ jobs:
           toolchain: "1.98.0"
           components: rustfmt, clippy
       - run: cargo fmt --all -- --check
-      - run: cargo clippy -p muxfin --all-targets -- -D warnings
-      - run: cargo test -p muxfin
+      - run: cargo clippy -p muxfin --all-targets --all-features -- -D warnings
+      - run: cargo test -p muxfin --all-features
       - run: cargo doc -p muxfin --no-deps --all-features
       - run: cargo package -p muxfin --list
       - run: cargo publish -p muxfin --dry-run --locked
@@ -33,7 +33,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.98.0"
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg gpac
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: cargo test -p muxfin --features media --test media -- --ignored
       - run: cargo test -p muxfin --test verdict_hardening --test fragmented --test bframe_ctts
       - run: |
           cargo run -p muxfin --example faststart_proof || true
@@ -42,7 +43,7 @@ jobs:
             echo "== $f =="
             ffprobe -v error -show_format -show_streams "$f" || exit 1
             ffmpeg -v error -i "$f" -f null - || exit 1
-            MP4Box -info "$f" || true
+            if command -v MP4Box; then MP4Box -info "$f"; fi
           done
 
   audit:

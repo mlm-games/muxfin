@@ -16,6 +16,8 @@
 //! be carried in MP4.
 
 pub mod flac;
+#[cfg(feature = "media")]
+pub mod media;
 pub mod ogg;
 
 pub use flac::{FlacFrame, FlacStream, demux_flac};
