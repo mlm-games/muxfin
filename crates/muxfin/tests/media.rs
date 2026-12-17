@@ -49,7 +49,13 @@ fn read_and_seek_encoded_frames() {
         assert!(frames[0].is_sync && frames[10].is_sync);
         video.seek_to_time_us(1_500_000).unwrap();
         let landing = video.next_sample().unwrap().unwrap();
-        assert!(landing.is_sync && landing.pts_us <= 1_500_000);
+        assert!(landing.is_sync);
+        assert_eq!(landing.pts_us, frames[10].pts_us);
+        video.seek_to_sample(2).unwrap();
+        assert_eq!(
+            video.next_sample().unwrap().unwrap().pts_us,
+            frames[1].pts_us
+        );
         video.reset().unwrap();
         assert_eq!(frames[0].data, video.next_sample().unwrap().unwrap().data);
         if ext == "ivf" {
@@ -64,7 +70,7 @@ fn read_and_seek_encoded_frames() {
         let id = video.id;
         let mut audio_packets = 0;
         let mut sync = 0;
-        while let Some(packet) = media::next_packet(&mut *reader).unwrap() {
+        while let Some(packet) = media::next_playback_packet(&mut *reader).unwrap() {
             audio_packets += usize::from(packet.track_id == audio);
             sync += usize::from(packet.track_id == id && kind.packet_is_sync(&packet.data));
         }

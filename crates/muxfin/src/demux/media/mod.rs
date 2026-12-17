@@ -52,7 +52,7 @@ pub fn track(reader: &dyn FormatReader, kind: TrackType) -> Option<&Track> {
         .or_else(|| reader.first_track_known_codec(kind))
 }
 
-pub fn next_packet(reader: &mut dyn FormatReader) -> Result<Option<Packet>> {
+pub fn next_playback_packet(reader: &mut dyn FormatReader) -> Result<Option<Packet>> {
     match reader.next_packet() {
         Err(Error::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
         other => other,
@@ -60,7 +60,7 @@ pub fn next_packet(reader: &mut dyn FormatReader) -> Result<Option<Packet>> {
 }
 
 pub fn next_for_track(reader: &mut dyn FormatReader, id: u32) -> Result<Option<Packet>> {
-    while let Some(packet) = next_packet(reader)? {
+    while let Some(packet) = reader.next_packet()? {
         if packet.track_id == id {
             return Ok(Some(packet));
         }
@@ -93,13 +93,18 @@ pub fn seek_to_sync_sample(
     codec: VideoCodecKind,
     target: Time,
 ) -> Result<()> {
+    let reposition = |reader: &mut dyn FormatReader, ts| {
+        reader
+            .seek(SeekMode::Coarse, SeekTo::Timestamp { ts, track_id: id })
+            .map(|_| ())
+    };
     seek(reader, Some(id), target, SeekMode::Coarse)?;
     let Some(first) = next_for_track(reader, id)? else {
         return seek(reader, Some(id), target, SeekMode::Coarse);
     };
     let landing = base.calc_time_saturating(first.pts);
     if landing <= target && codec.packet_is_sync(&first.data) {
-        return seek(reader, Some(id), landing, SeekMode::Coarse);
+        return reposition(reader, first.pts);
     }
     let mut end = landing.min(target).as_secs_f64();
     for power in 0..8 {
@@ -116,11 +121,11 @@ pub fn seek_to_sync_sample(
                 if pts > target {
                     break;
                 }
-                best = Some(pts);
+                best = Some(packet.pts);
             }
         }
         if let Some(sync) = best {
-            return seek(reader, Some(id), sync, SeekMode::Coarse);
+            return reposition(reader, sync);
         }
         if start == 0.0 {
             break;

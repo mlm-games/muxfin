@@ -60,7 +60,7 @@ impl<R: Read + Seek> IvfDemuxer<R> {
         })
     }
 
-    fn read_frame(&mut self) -> DemuxResult<Option<DemuxedSample>> {
+    fn read_header(&mut self) -> DemuxResult<Option<(u32, i64)>> {
         let pos = self.input.stream_position()?;
         if pos == self.end || (self.count != 0 && self.index >= self.count) {
             return Ok(None);
@@ -73,6 +73,14 @@ impl<R: Read + Seek> IvfDemuxer<R> {
         }
         let ticks = u64::from_le_bytes(header[4..].try_into().unwrap());
         let pts = u128::from(ticks) * u128::from(self.scale) * 1_000_000 / u128::from(self.rate);
+        self.index += 1;
+        Ok(Some((len, pts.min(i64::MAX as u128) as i64)))
+    }
+
+    fn read_frame(&mut self) -> DemuxResult<Option<DemuxedSample>> {
+        let Some((len, pts)) = self.read_header()? else {
+            return Ok(None);
+        };
         let mut data = Vec::new();
         self.input
             .by_ref()
@@ -81,13 +89,8 @@ impl<R: Read + Seek> IvfDemuxer<R> {
         if data.len() != len as usize {
             return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
         }
-        self.index += 1;
         let sync = self.codec.packet_is_sync(&data);
-        Ok(Some(DemuxedSample::new(
-            data,
-            pts.min(i64::MAX as u128) as i64,
-            sync,
-        )))
+        Ok(Some(DemuxedSample::new(data, pts, sync)))
     }
 }
 
@@ -129,21 +132,38 @@ impl<R: Read + Seek + Send> Demuxer for IvfDemuxer<R> {
     }
     fn seek_to_sample(&mut self, sample_id: u32) -> DemuxResult<()> {
         self.reset()?;
-        while self.index < sample_id && self.read_frame()?.is_some() {}
+        for _ in 1..sample_id {
+            let Some((len, _)) = self.read_header()? else {
+                break;
+            };
+            self.input.seek(SeekFrom::Current(len.into()))?;
+        }
         Ok(())
     }
     fn seek_to_time_us(&mut self, target_us: i64) -> DemuxResult<()> {
         self.reset()?;
         let mut anchor = (self.start, 0);
+        let mut prefix = Vec::new();
         loop {
             let offset = self.input.stream_position()?;
-            let Some(frame) = self.read_frame()? else {
+            let Some((len, pts)) = self.read_header()? else {
                 break;
             };
-            if frame.pts_us > target_us {
+            if pts > target_us {
                 break;
             }
-            if frame.is_sync {
+            let needed = if self.codec == VideoCodecKind::Av1 {
+                len
+            } else {
+                len.min(16)
+            };
+            prefix.clear();
+            self.input
+                .by_ref()
+                .take(needed.into())
+                .read_to_end(&mut prefix)?;
+            self.input.seek(SeekFrom::Current((len - needed).into()))?;
+            if self.codec.packet_is_sync(&prefix) {
                 anchor = (offset, self.index - 1);
             }
         }

@@ -192,7 +192,7 @@ impl Demuxer for VideoReader {
 
     fn seek_to_sample(&mut self, sample_id: u32) -> DemuxResult<()> {
         self.reset()?;
-        for _ in 0..sample_id {
+        for _ in 1..sample_id {
             if super::next_for_track(&mut *self.reader, self.id)?.is_none() {
                 break;
             }
