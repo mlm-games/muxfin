@@ -52,7 +52,7 @@ fn read_and_seek_encoded_frames() {
                 let mut probe = media::open_demuxer(&path).unwrap();
                 let sought = probe.seek_to_time_us(t);
                 let next = if sought.is_ok() {
-                    probe.next_sample().map(|frame| frame.map(|f| f.pts_us))
+                    probe.next_sample().ok().flatten().map(|f| f.pts_us)
                 } else {
                     None
                 };
