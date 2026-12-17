@@ -93,34 +93,19 @@ pub fn seek_to_sync_sample(
     codec: VideoCodecKind,
     target: Time,
 ) -> Result<()> {
-    eprintln!(
-        "muxfin seek target={:?} base={:?} ts={:?}",
-        target,
-        base,
-        base.calc_timestamp(target)
-    );
-    macro_rules! seek_at {
-        ($label:expr, $time:expr, $mode:expr) => {{
-            let result = seek(reader, Some(id), $time, $mode);
-            eprintln!("muxfin seek {} at {:?}: {:?}", $label, $time, result);
-            result?;
-        }};
-    }
-    seek_at!("initial", target, SeekMode::Coarse);
+    seek(reader, Some(id), target, SeekMode::Coarse)?;
     let Some(first) = next_for_track(reader, id)? else {
-        seek_at!("empty", target, SeekMode::Coarse);
-        return Ok(());
+        return seek(reader, Some(id), target, SeekMode::Coarse);
     };
     let landing = base.calc_time_saturating(first.pts);
     if landing <= target && codec.packet_is_sync(&first.data) {
-        seek_at!("sync", landing, SeekMode::Coarse);
-        return Ok(());
+        return seek(reader, Some(id), landing, SeekMode::Coarse);
     }
     let mut end = landing.min(target).as_secs_f64();
     for power in 0..8 {
         let start = (end - f64::from(1 << power)).max(0.0);
         let time = Time::try_from_secs_f64(start).unwrap_or(Time::ZERO);
-        seek_at!("window", time, SeekMode::Accurate);
+        seek(reader, Some(id), time, SeekMode::Accurate)?;
         let mut best = None;
         while let Some(packet) = next_for_track(reader, id)? {
             let pts = base.calc_time_saturating(packet.pts);
@@ -132,16 +117,19 @@ pub fn seek_to_sync_sample(
             }
         }
         if let Some(sync) = best {
-            seek_at!("best", base.calc_time_saturating(sync), SeekMode::Coarse);
-            return Ok(());
+            return seek(
+                reader,
+                Some(id),
+                base.calc_time_saturating(sync),
+                SeekMode::Coarse,
+            );
         }
         if start == 0.0 {
             break;
         }
         end = start;
     }
-    seek_at!("zero", Time::ZERO, SeekMode::Accurate);
-    Ok(())
+    seek(reader, Some(id), Time::ZERO, SeekMode::Accurate)
 }
 
 #[derive(Debug, thiserror::Error)]
