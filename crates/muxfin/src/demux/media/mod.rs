@@ -93,19 +93,28 @@ pub fn seek_to_sync_sample(
     codec: VideoCodecKind,
     target: Time,
 ) -> Result<()> {
-    seek(reader, Some(id), target, SeekMode::Coarse)?;
+    macro_rules! seek_at {
+        ($label:expr, $time:expr, $mode:expr) => {{
+            let result = seek(reader, Some(id), $time, $mode);
+            eprintln!("muxfin seek {} at {:?}: {:?}", $label, $time, result);
+            result?;
+        }};
+    }
+    seek_at!("initial", target, SeekMode::Coarse);
     let Some(first) = next_for_track(reader, id)? else {
-        return seek(reader, Some(id), target, SeekMode::Coarse);
+        seek_at!("empty", target, SeekMode::Coarse);
+        return Ok(());
     };
     let landing = base.calc_time_saturating(first.pts);
     if landing <= target && codec.packet_is_sync(&first.data) {
-        return seek(reader, Some(id), landing, SeekMode::Coarse);
+        seek_at!("sync", landing, SeekMode::Coarse);
+        return Ok(());
     }
     let mut end = landing.min(target).as_secs_f64();
     for power in 0..8 {
         let start = (end - f64::from(1 << power)).max(0.0);
         let time = Time::try_from_secs_f64(start).unwrap_or(Time::ZERO);
-        seek(reader, Some(id), time, SeekMode::Accurate)?;
+        seek_at!("window", time, SeekMode::Accurate);
         let mut best = None;
         while let Some(packet) = next_for_track(reader, id)? {
             let pts = base.calc_time_saturating(packet.pts);
@@ -117,19 +126,16 @@ pub fn seek_to_sync_sample(
             }
         }
         if let Some(sync) = best {
-            return seek(
-                reader,
-                Some(id),
-                base.calc_time_saturating(sync),
-                SeekMode::Coarse,
-            );
+            seek_at!("best", base.calc_time_saturating(sync), SeekMode::Coarse);
+            return Ok(());
         }
         if start == 0.0 {
             break;
         }
         end = start;
     }
-    seek(reader, Some(id), Time::ZERO, SeekMode::Accurate)
+    seek_at!("zero", Time::ZERO, SeekMode::Accurate);
+    Ok(())
 }
 
 #[derive(Debug, thiserror::Error)]
