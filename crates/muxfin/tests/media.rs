@@ -47,14 +47,16 @@ fn read_and_seek_encoded_frames() {
         }
         assert_eq!(frames.len(), 20);
         assert!(frames[0].is_sync && frames[10].is_sync);
-        for t in [0, 500_000, 1_000_000, 1_500_000, 1_900_000] {
-            let mut probe = media::open_demuxer(&path).unwrap();
-            match probe.seek_to_time_us(t) {
-                Ok(()) => eprintln!(
-                    "{ext} probe {t}: ok, next {:?}",
-                    probe.next_sample().unwrap().map(|f| f.pts_us)
-                ),
-                Err(e) => eprintln!("{ext} probe {t}: {e:?}"),
+        if ext == "mkv" {
+            for t in [0, 500_000, 1_000_000, 1_500_000, 1_900_000] {
+                let mut probe = media::open_demuxer(&path).unwrap();
+                let sought = probe.seek_to_time_us(t);
+                let next = if sought.is_ok() {
+                    probe.next_sample().map(|frame| frame.map(|f| f.pts_us))
+                } else {
+                    None
+                };
+                eprintln!("mkv probe {t}: seek {sought:?} next {next:?}");
             }
         }
         // A reader that has reached EOS cannot be repositioned by Symphonia's
