@@ -93,18 +93,13 @@ pub fn seek_to_sync_sample(
     codec: VideoCodecKind,
     target: Time,
 ) -> Result<()> {
-    let reposition = |reader: &mut dyn FormatReader, ts| {
-        reader
-            .seek(SeekMode::Coarse, SeekTo::Timestamp { ts, track_id: id })
-            .map(|_| ())
-    };
     seek(reader, Some(id), target, SeekMode::Coarse)?;
     let Some(first) = next_for_track(reader, id)? else {
         return seek(reader, Some(id), target, SeekMode::Coarse);
     };
     let landing = base.calc_time_saturating(first.pts);
     if landing <= target && codec.packet_is_sync(&first.data) {
-        return reposition(reader, first.pts);
+        return seek(reader, Some(id), landing, SeekMode::Coarse);
     }
     let mut end = landing.min(target).as_secs_f64();
     for power in 0..8 {
@@ -122,7 +117,12 @@ pub fn seek_to_sync_sample(
             }
         }
         if let Some(sync) = best {
-            return reposition(reader, sync);
+            return seek(
+                reader,
+                Some(id),
+                base.calc_time_saturating(sync),
+                SeekMode::Coarse,
+            );
         }
         if start == 0.0 {
             break;
