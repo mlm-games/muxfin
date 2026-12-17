@@ -47,6 +47,10 @@ fn read_and_seek_encoded_frames() {
         }
         assert_eq!(frames.len(), 20);
         assert!(frames[0].is_sync && frames[10].is_sync);
+        // A reader that has reached EOS cannot be repositioned by Symphonia's
+        // isomp4 demuxer, so seek on a fresh reader as a player would.
+        drop(video);
+        let mut video = media::open_demuxer(&path).unwrap();
         video.seek_to_time_us(1_500_000).unwrap();
         let landing = video.next_sample().unwrap().unwrap();
         assert!(landing.is_sync);
