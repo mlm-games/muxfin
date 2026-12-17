@@ -114,13 +114,10 @@ pub fn seek_to_sync_sample(
         let mut best = None;
         while let Some(packet) = next_for_track(reader, id)? {
             let pts = base.calc_time_saturating(packet.pts);
-            if pts.as_secs_f64() > target.as_secs_f64() + 2.0 {
+            if pts > target {
                 break;
             }
             if codec.packet_is_sync(&packet.data) {
-                if pts > target {
-                    break;
-                }
                 best = Some(packet.pts);
             }
         }
